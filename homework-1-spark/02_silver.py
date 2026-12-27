@@ -22,6 +22,7 @@ dbutils.widgets.dropdown("run_storage_lab", "no", ["yes", "no"])
 import re
 
 from pyspark.sql import functions as F, Window
+from silver_rules import classify_bars, columns, key, prices, valid
 
 catalog, schema, prefix = (dbutils.widgets.get(k).strip() for k in ("catalog", "schema", "prefix"))
 if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", x) for x in (catalog, schema, prefix)):
@@ -53,10 +54,7 @@ if not batch.take(1):
 
 # COMMAND ----------
 
-prices = ("open", "high", "low", "close", "volume")
 bar_schema = "array<struct<date:string,open:double,high:double,low:double,close:double,volume:double>>"
-key = ("source", "symbol", "bar_interval", "bar_date")
-columns = (*key, *prices)
 
 bars = (
     batch.withColumn("record", F.explode_outer(F.from_json("payload", bar_schema)))
@@ -78,48 +76,8 @@ if inject_bad_bar:
         F.col("requested_from").cast("date").alias("bar_date"),
     )
     bars = bars.unionByName(probe)
-
-finite = " AND ".join(f"abs({name}) <= 1.7976931348623157E308D" for name in prices)
-valid = f"""
-  {finite}
-  AND open > 0 AND high > 0 AND low > 0 AND close > 0 AND volume >= 0
-  AND high >= greatest(open, close, low)
-  AND low <= least(open, close, high)
-"""
-
-weekend = (
-    (F.col("source") == "yahoo")
-    & (F.col("bar_interval") == "1d")
-    & F.col("symbol").isin("AAPL", "MSFT", "NVDA")
-    & F.dayofweek("bar_date").isin(1, 7)
-)
-
-fractional = (
-    (F.col("source") == "yahoo")
-    & (F.col("bar_interval") == "1d")
-    & ((F.col("volume") % 1) != 0)
-)
-
-classified = bars.dropDuplicates().withColumn(
-    "reject_reason",
-    F.when(F.col("missing_record"), F.lit("missing_or_unparseable_record"))
-     .when(~F.coalesce(F.expr("""
-         raw_date = CAST(bar_date AS STRING)
-         AND bar_date >= CAST(requested_from AS DATE)
-         AND bar_date < CAST(requested_to_exclusive AS DATE)
-     """), F.lit(False)), F.lit("invalid_session_date"))
-     .when(~F.coalesce(F.expr(valid), F.lit(False)), F.lit("invalid_ohlcv"))
-     .when(weekend, F.lit("weekend_session"))
-     .when(fractional, F.lit("fractional_volume"))
-)
-classified = classified.withColumn(
-    "valid_versions",
-    F.sum(F.col("reject_reason").isNull().cast("int")).over(Window.partitionBy(*key)),
-).withColumn(
-    "reject_reason",
-    F.when(F.col("reject_reason").isNull() & (F.col("valid_versions") > 1),
-           F.lit("conflicting_bar_key")).otherwise(F.col("reject_reason"))
-)
+    
+classified = classify_bars(bars)
 
 accepted = classified.where("reject_reason IS NULL").select(*columns)
 rejected = classified.where("reject_reason IS NOT NULL").select(

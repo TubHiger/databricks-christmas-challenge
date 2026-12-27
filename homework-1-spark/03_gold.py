@@ -69,3 +69,108 @@ covered = summary.agg({"observed_sessions": "sum"}).first()[0] or 0
 assert covered == spark.table(silver).count(), "Gold session counts do not reconcile to Silver."
 print(f"Gold contains {summary.count()} monthly rows covering {covered} Silver bars.")
 display(summary.orderBy("source", "symbol", "bar_month"))
+
+# COMMAND ----------
+
+display(spark.sql(f"""
+SELECT symbol, bar_date, close,
+  CASE WHEN COUNT(close) OVER w50 = 50
+       THEN AVG(close) OVER w50 END AS sma_50,
+  CASE WHEN COUNT(close) OVER w200 = 200
+       THEN AVG(close) OVER w200 END AS sma_200
+FROM {silver}
+WINDOW
+  w50 AS (PARTITION BY source, symbol, bar_interval
+          ORDER BY bar_date
+          ROWS BETWEEN 49 PRECEDING AND CURRENT ROW),
+  w200 AS (PARTITION BY source, symbol, bar_interval
+           ORDER BY bar_date
+           ROWS BETWEEN 199 PRECEDING AND CURRENT ROW)
+ORDER BY symbol, bar_date
+"""))
+
+# COMMAND ----------
+
+display(spark.sql(f"""
+SELECT symbol, bar_date, close,
+  AVG(close) OVER (
+    PARTITION BY source, symbol, bar_interval
+    ORDER BY bar_date
+    ROWS BETWEEN 49 PRECEDING AND CURRENT ROW
+  ) AS sma_50,
+  AVG(close) OVER (
+    PARTITION BY source, symbol, bar_interval
+    ORDER BY bar_date
+    ROWS BETWEEN 199 PRECEDING AND CURRENT ROW
+  ) AS sma_200
+FROM {silver}
+ORDER BY symbol, bar_date
+"""))
+
+# COMMAND ----------
+
+display(spark.sql(f"""
+WITH averages AS (
+  SELECT source, symbol, bar_interval, bar_date, close,
+    CASE WHEN COUNT(close) OVER w50 = 50
+         THEN AVG(close) OVER w50 END AS sma_50,
+    CASE WHEN COUNT(close) OVER w200 = 200
+         THEN AVG(close) OVER w200 END AS sma_200
+  FROM {silver}
+  WINDOW
+    w50 AS (PARTITION BY source, symbol, bar_interval
+            ORDER BY bar_date
+            ROWS BETWEEN 49 PRECEDING AND CURRENT ROW),
+    w200 AS (PARTITION BY source, symbol, bar_interval
+             ORDER BY bar_date
+             ROWS BETWEEN 199 PRECEDING AND CURRENT ROW)
+)
+SELECT *,
+  LAG(sma_50)  OVER (PARTITION BY source, symbol, bar_interval ORDER BY bar_date) AS prev_sma_50,
+  LAG(sma_200) OVER (PARTITION BY source, symbol, bar_interval ORDER BY bar_date) AS prev_sma_200
+FROM averages
+ORDER BY symbol, bar_date
+"""))
+
+# COMMAND ----------
+
+display(spark.sql(f"""
+WITH averages AS (
+  SELECT source, symbol, bar_interval, bar_date, close,
+    CASE WHEN COUNT(close) OVER w50 = 50
+         THEN AVG(close) OVER w50 END AS sma_50,
+    CASE WHEN COUNT(close) OVER w200 = 200
+         THEN AVG(close) OVER w200 END AS sma_200
+  FROM {silver}
+  WINDOW
+    w50 AS (PARTITION BY source, symbol, bar_interval
+            ORDER BY bar_date
+            ROWS BETWEEN 49 PRECEDING AND CURRENT ROW),
+    w200 AS (PARTITION BY source, symbol, bar_interval
+             ORDER BY bar_date
+             ROWS BETWEEN 199 PRECEDING AND CURRENT ROW)
+),
+compared AS (
+  SELECT *,
+    LAG(sma_50)  OVER (PARTITION BY source, symbol, bar_interval ORDER BY bar_date) AS prev_sma_50,
+    LAG(sma_200) OVER (PARTITION BY source, symbol, bar_interval ORDER BY bar_date) AS prev_sma_200
+  FROM averages
+),
+signals as (SELECT *,
+  CASE
+    WHEN prev_sma_50 <= prev_sma_200 AND sma_50 > sma_200 THEN 'golden_cross'
+    WHEN prev_sma_50 >= prev_sma_200 AND sma_50 < sma_200 THEN 'death_cross'
+  END AS signal_type
+FROM compared
+ORDER BY symbol, bar_date)
+
+SELECT source, symbol, bar_interval, bar_date, sma_50, sma_200, signal_type
+FROM signals
+WHERE signal_type IS NOT NULL
+ORDER BY symbol, bar_date
+
+"""))
+
+# COMMAND ----------
+
+

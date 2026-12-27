@@ -5,18 +5,20 @@
 # MAGIC Rerun Silver with the same ID to replay the snapshot from the Bronze Delta table without calling Yahoo.
 
 # COMMAND ----------
+
 active_catalog, active_schema = spark.sql("SELECT current_catalog(), current_schema()").first()
 for name, default in {
     "catalog": active_catalog,
     "schema": active_schema,
     "prefix": "stock_lab",
-    "batch_id": "",
+    "batch_id": "b12d8d1935243faef00bd4878a0fc00097146d065809907ff1c3979e12b0db58",
 }.items():
     dbutils.widgets.text(name, default)
 dbutils.widgets.dropdown("inject_bad_bar", "yes", ["yes", "no"])
 dbutils.widgets.dropdown("run_storage_lab", "no", ["yes", "no"])
 
 # COMMAND ----------
+
 import re
 
 from pyspark.sql import functions as F, Window
@@ -42,6 +44,7 @@ if not batch.take(1):
     raise ValueError(f"Batch {batch_id!r} not found in {bronze}. Copy the ID printed by Bronze.")
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Classify and quarantine
 # MAGIC Collapse exact duplicates. Reject malformed records, dates outside the requested range,
@@ -49,6 +52,7 @@ if not batch.take(1):
 # MAGIC The optional negative-volume test leaves Bronze unchanged.
 
 # COMMAND ----------
+
 prices = ("open", "high", "low", "close", "volume")
 bar_schema = "array<struct<date:string,open:double,high:double,low:double,close:double,volume:double>>"
 key = ("source", "symbol", "bar_interval", "bar_date")
@@ -116,6 +120,7 @@ if inject_bad_bar:
     assert rejected.where("symbol = '__DQ_TEST__' AND reject_reason = 'invalid_ohlcv'").take(1)
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Write managed Delta tables
 # MAGIC A `MERGE` keeps one row per bar key in this single-writer lab. Delta's `NOT NULL` and
@@ -123,6 +128,7 @@ if inject_bad_bar:
 # MAGIC Replaying an older batch can restore older values for overlapping keys.
 
 # COMMAND ----------
+
 spark.sql(f"""
 CREATE TABLE IF NOT EXISTS {quarantine} (
   source STRING, symbol STRING, bar_interval STRING, bar_date DATE,
@@ -175,6 +181,7 @@ if inject_bad_bar:
         raise AssertionError("The Delta CHECK did not reject the negative volume.")
 
 # COMMAND ----------
+
 # MAGIC %md
 # MAGIC ## Optional: compare layouts
 # MAGIC Set `run_storage_lab` to `yes` to rebuild two dedicated benchmark tables from the
@@ -182,6 +189,7 @@ if inject_bad_bar:
 # MAGIC table before and after `OPTIMIZE`. The sample is too small to measure query speed.
 
 # COMMAND ----------
+
 if dbutils.widgets.get("run_storage_lab") == "yes":
     snapshot = stored.join(accepted.select(*key), list(key), "left_semi").select(*columns).withColumn(
         "bar_month", F.trunc("bar_date", "month")

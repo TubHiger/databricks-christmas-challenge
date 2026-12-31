@@ -146,3 +146,6 @@ UP and DOWN are flat for 200 sessions, then move. FLAT never moves. They go thro
 - Session 201 is the first that can signal.
 - Sessions 202 and 203 stay on the same side: no new signal.
 - FLAT has equal averages: no signal.
+
+<img width="1512" height="982" alt="Screenshot 2026-12-31 at 6 59 01 AM" src="https://github.com/user-attachments/assets/c86c7936-92c6-474c-b980-033f5bcb425b" />
+

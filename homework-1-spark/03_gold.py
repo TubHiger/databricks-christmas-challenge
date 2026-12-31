@@ -134,8 +134,11 @@ ORDER BY symbol, bar_date
 
 # COMMAND ----------
 
-display(spark.sql(f"""
-WITH averages AS (
+crossovers = table("gold_crossovers")
+
+spark.sql(f"""
+CREATE OR REPLACE TABLE {crossovers} USING DELTA AS
+    WITH averages AS (
   SELECT source, symbol, bar_interval, bar_date, close,
     CASE WHEN COUNT(close) OVER w50 = 50
          THEN AVG(close) OVER w50 END AS sma_50,
@@ -167,10 +170,30 @@ ORDER BY symbol, bar_date)
 SELECT source, symbol, bar_interval, bar_date, sma_50, sma_200, signal_type
 FROM signals
 WHERE signal_type IS NOT NULL
-ORDER BY symbol, bar_date
+""")
 
-"""))
+print(f"Crossover events: {spark.table(crossovers).count()}")
+display(spark.table(crossovers).orderBy("symbol", "bar_date"))
 
 # COMMAND ----------
 
+from datetime import date, timedelta
+from gold_metrics import signals_sql
 
+prices = {
+    "UP":   [100.0] * 200 + [110.0] * 3,
+    "DOWN": [100.0] * 200 + [90.0] * 3,
+    "FLAT": [100.0] * 260,
+}
+rows = [("yahoo", s, "1d", date(2020, 1, 1) + timedelta(days=i), p)
+        for s, closes in prices.items() for i, p in enumerate(closes)]
+spark.createDataFrame(rows, "source string, symbol string, bar_interval string, bar_date date, close double") \
+     .createOrReplaceTempView("fake_prices")
+
+display(spark.sql(f"""
+SELECT symbol, session, prev_sma_50, prev_sma_200, sma_50, sma_200, signal_type
+FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY bar_date) AS session
+      FROM ({signals_sql("fake_prices")}))
+WHERE session BETWEEN 199 AND 203 OR signal_type IS NOT NULL
+ORDER BY symbol, session
+"""))
